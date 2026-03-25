@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quantum Spectrometer OS - Lorenz Chaos Edition</title>
+    <style>
+        :root {
+            --bg: #000000;
+            --accent: #00f2ff;
+            --text: #ffffff;
+            --nebula: radial-gradient(circle at 50% 50%, #0d0d1a 0%, #000 95%);
+        }
+
+        [data-theme="light"] {
+            --bg: #ffffff;
+            --accent: #1a3a8a;
+            --text: #000000;
+            --nebula: radial-gradient(circle at 50% 50%, #f0f4ff 0%, #ffffff 100%);
+        }
+
+        body, html {
+            margin: 0; padding: 0;
+            width: 100%; height: 100%;
+            overflow: hidden;
+            background-color: var(--bg);
+            color: var(--text);
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            display: flex; flex-direction: column;
+            align-items: center; justify-content: center;
+        }
+
+        .theme-switch {
+            position: absolute; top: 25px; right: 25px; z-index: 5000;
+        }
+
+        #mode-toggle {
+            cursor: pointer; padding: 12px 24px; border-radius: 4px;
+            border: 2px solid var(--accent); background: var(--bg);
+            color: var(--accent); font-family: monospace; font-weight: 900;
+            text-transform: uppercase; letter-spacing: 2px;
+        }
+
+        .nebula {
+            position: fixed; inset: 0;
+            background: var(--nebula);
+            z-index: -1;
+        }
+
+        .clock-container {
+            position: relative;
+            width: 92vmin;
+            max-width: 900px;
+            aspect-ratio: 1/1;
+        }
+
+        canvas {
+            width: 100%; height: 100%;
+            display: block;
+        }
+
+        #digital {
+            margin-top: 15px;
+            font-family: 'Courier New', monospace;
+            font-size: clamp(1.8rem, 6vw, 3rem);
+            font-weight: 900;
+            letter-spacing: 0.5em;
+            color: var(--text);
+        }
+    </style>
+</head>
+<body>
+    <div class="theme-switch">
+        <button id="mode-toggle">Switch Phase</button>
+    </div>
+
+    <div class="nebula"></div>
+    <div class="clock-container">
+        <canvas id="canvas"></canvas>
+    </div>
+    <div id="digital">00:00:00</div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const digital = document.getElementById('digital');
+        const modeBtn = document.getElementById('mode-toggle');
+
+        const RES = 2000;
+        canvas.width = RES; canvas.height = RES;
+
+        let isDarkMode = true;
+        modeBtn.addEventListener('click', () => {
+            isDarkMode = !isDarkMode;
+            document.documentElement.setAttribute('data-theme', isDarkMode ? 'dark' : 'light');
+        });
+
+        // --- LORENZ ATTRACTOR STATE ---
+        let lx = 0.1, ly = 0, lz = 0;
+        const sigma = 10, rho = 28, beta = 8/3;
+        let lorenzPoints = [];
+        const MAX_LORENZ_POINTS = 1800;
+
+        // --- ASSET DATA ---
+        let smartData = { btc: "...", eth: "...", gold: "$2,158", silver: "$24.12" };
+        let smartMode = 0, switchTimer = 0, deepDiveEl = null;
+        let lastTime = 0, globalTime = 0, handHistory = [];
+        
+        async function updateMarket() {
+            try {
+                const r = await fetch('https://api.binance.com/api/v3/ticker/price?symbols=%5B%22BTCUSDT%22,%22ETHUSDT%22%5D');
+                const d = await r.json();
+                smartData.btc = "$" + Math.round(parseFloat(d[0].price)).toLocaleString();
+                smartData.eth = "$" + Math.round(parseFloat(d[1].price)).toLocaleString();
+            } catch(e) {}
+        }
+        setInterval(updateMarket, 15000); updateMarket();
+
+        const elements = [
+            { s: 'MG', n: 'Magnesium', a: 12, col: [200,200,200], orbits: [2, 8, 2], lines: [518, 517, 448] },
+            { s: 'H',  n: 'Hydrogen',  a: 1,  col: [255,100,255], orbits: [1],       lines: [656, 486] },
+            { s: 'HE', n: 'Helium',    a: 2,  col: [255,180,100], orbits: [2],       lines: [587, 501] },
+            { s: 'LI', n: 'Lithium',   a: 3,  col: [255,40,40],   orbits: [2, 1],    lines: [670, 610] },
+            { s: 'BE', n: 'Beryllium', a: 4,  col: [150,220,255], orbits: [2, 2],    lines: [457, 390] },
+            { s: 'B',  n: 'Boron',     a: 5,  col: [50,255,50],   orbits: [2, 3],    lines: [546, 518] },
+            { s: 'C',  n: 'Carbon',    a: 6,  col: [120,200,255], orbits: [2, 4],    lines: [658, 514] },
+            { s: 'N',  n: 'Nitrogen',  a: 7,  col: [180,100,255], orbits: [2, 5],    lines: [648, 567] },
+            { s: 'O',  n: 'Oxygen',    a: 8,  col: [220,220,255], orbits: [2, 6],    lines: [777, 615] },
+            { s: 'F',  n: 'Fluorine',  a: 9,  col: [255,130,0],   orbits: [2, 7],    lines: [685, 623] },
+            { s: 'NE', n: 'Neon',      a: 10, col: [255,80,0],    orbits: [2, 8],    lines: [640, 614] },
+            { s: 'NA', n: 'Sodium',    a: 11, col: [255,220,0],   orbits: [2, 8, 1], lines: [589] }
+        ];
+
+        function render(now) {
+            const dt = (now - lastTime) / 1000 || 0.016; 
+            lastTime = now; globalTime += dt;
+            ctx.fillStyle = isDarkMode ? '#000' : '#fff'; 
+            ctx.fillRect(0, 0, RES, RES);
+            const cx = RES/2, cy = RES/2, r = RES * 0.42;
+            const dateObj = new Date();
+            const sA = (dateObj.getSeconds() + dateObj.getMilliseconds()/1000) * 6;
+            const mA = (dateObj.getMinutes() + dateObj.getSeconds()/60) * 6;
+            const hA = ((dateObj.getHours()%12) + dateObj.getMinutes()/60) * 30;
+
+            switchTimer += dt;
+            if(switchTimer >= 10) { smartMode = (smartMode + 1) % 4; switchTimer = 0; }
+
+            // 1. LORENZ ATTRACTOR (Chaos Logic)
+            updateLorenz();
+            drawLorenz(cx, cy);
+
+            // 2. GRID CLIPPING
+            ctx.save();
+            ctx.beginPath(); ctx.arc(cx, cy, r * 1.08, 0, Math.PI * 2); ctx.clip();
+            drawGravGrid(cx, cy, hA, mA, sA, r);
+            ctx.restore();
+
+            drawBoundary(cx, cy, r);
+            if(isDarkMode) drawMoon(cx, cy - r * 0.45);
+            else drawDate(cx, cy - r * 0.45);
+
+            ctx.save();
+            if(deepDiveEl) ctx.globalAlpha = 0.1;
+            elements.forEach((el, i) => {
+                const angle = (i * 30 - 90) * Math.PI / 180;
+                const proximity = Math.max(0, 1 - (Math.abs(sA - (i * 30)) / 20));
+                drawBohrModel(cx + Math.cos(angle)*r*0.8, cy + Math.sin(angle)*r*0.8, el, proximity);
+                if (proximity > 0.05 && !deepDiveEl) drawSpectrograph(cx, cy + r * 0.48, el, proximity);
+            });
+            drawSmartBox(cx, cy + r * 0.15);
+            ctx.restore();
+
+            // 3. HANDS & CHRONOS ECHOES
+            handHistory.push({ hA, mA, sA, t: globalTime });
+            if(handHistory.length > 10) handHistory.shift();
+            const hs = deepDiveEl ? 0.3 : 1;
+            handHistory.forEach((f, i) => {
+                ctx.globalAlpha = (i / 10) * (isDarkMode ? 0.25 : 0.08);
+                drawWaveHand(cx, cy, f.hA, r*0.45, 12*hs, 8, 0.04, getInterpColor(f.hA), 1, f.t, false);
+                drawWaveHand(cx, cy, f.mA, r*0.70, 8*hs, 12, 0.08, getInterpColor(f.mA), 2, f.t, false);
+                drawWaveHand(cx, cy, f.sA, r*0.88, 3*hs, 20, 0.15, getInterpColor(f.sA), 6, f.t, false);
+            });
+
+            ctx.globalAlpha = 1;
+            drawWaveHand(cx, cy, hA, r*0.45, 18, 8, 0.04, getInterpColor(hA), 1, globalTime, true);
+            drawWaveHand(cx, cy, mA, r*0.70, 12, 12, 0.08, getInterpColor(mA), 2, globalTime, true);
+            drawWaveHand(cx, cy, sA, r*0.88, 6, 20, 0.15, getInterpColor(sA), 6, globalTime, true);
+            if(!deepDiveEl) drawHeisenberg(cx, cy, sA, r*0.88, getInterpColor(sA));
+
+            drawCenter(cx, cy);
+            if (deepDiveEl) drawHUDOverlay(cx, cy, r, deepDiveEl);
+
+            digital.innerText = dateObj.toTimeString().split(' ')[0];
+            requestAnimationFrame(render);
+        }
+
+        // --- LORENZ CHAOS ENGINE ---
+        function updateLorenz() {
+            // High-speed steps per frame for smooth trailing
+            for(let i=0; i<8; i++) {
+                let dt = 0.01;
+                let dx = (sigma * (ly - lx)) * dt;
+                let dy = (lx * (rho - lz) - ly) * dt;
+                let dz = (lx * ly - beta * lz) * dt;
+                lx += dx; ly += dy; lz += dz;
+                lorenzPoints.push({x: lx, y: ly, z: lz});
+                if(lorenzPoints.length > MAX_LORENZ_POINTS) lorenzPoints.shift();
+            }
+        }
+
+        function drawLorenz(cx, cy) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            // Dynamic slow rotation for 3D depth
+            const rot = globalTime * 0.2;
+            ctx.beginPath();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = isDarkMode ? 'rgba(0, 242, 255, 0.15)' : 'rgba(0, 0, 0, 0.08)';
+            
+            lorenzPoints.forEach((p, i) => {
+                // 3D to 2D Projection with Rotation
+                let x = p.x * Math.cos(rot) - p.y * Math.sin(rot);
+                let y = p.x * Math.sin(rot) + p.y * Math.cos(rot);
+                let z = p.z;
+                
+                // Scale and offset (Attractor coordinates are small)
+                let px = x * 22;
+                let py = (z - 25) * 22; // Offset Z to center vertically
+                
+                if(i === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            });
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // --- HUD OVERLAY (DISCLOSURE EDITION) ---
+        function drawHUDOverlay(cx, cy, r, el) {
+            ctx.save();
+            ctx.fillStyle = isDarkMode ? 'rgba(0, 5, 15, 0.97)' : 'rgba(255, 255, 255, 0.98)';
+            ctx.beginPath(); ctx.arc(cx, cy, r * 0.78, 0, Math.PI * 2); ctx.fill();
+            const col = `rgb(${el.col.join(',')})`;
+            ctx.strokeStyle = isDarkMode ? col : '#1a3a8a';
+            ctx.lineWidth = 5; ctx.setLineDash([20, 20]); ctx.stroke();
+            ctx.translate(cx, cy);
+            ctx.fillStyle = isDarkMode ? col : '#1a3a8a';
+            ctx.font = 'bold 50px monospace'; ctx.textAlign = 'center';
+            ctx.fillText(el.n.toUpperCase(), 0, -r * 0.55);
+
+            el.orbits.forEach((count, orbitIdx) => {
+                const sR = 130 + (orbitIdx * 70);
+                const tiltBase = (orbitIdx * 1.5) + globalTime * 0.5;
+                for(let axis=0; axis<3; axis++) {
+                    ctx.save(); ctx.rotate(axis * (Math.PI/3) + tiltBase);
+                    ctx.strokeStyle = isDarkMode ? `rgba(${el.col.join(',')}, 0.3)` : `rgba(0,0,0,0.1)`;
+                    ctx.beginPath(); ctx.ellipse(0, 0, sR, sR * 0.38, 0, 0, Math.PI * 2); ctx.stroke();
+                    ctx.restore();
+                }
+                for(let j=0; j<count; j++) {
+                    const axis = j % 3;
+                    const eAng = (globalTime * (2 + orbitIdx)) + (j * (Math.PI * 2 / count));
+                    ctx.save(); ctx.rotate(axis * (Math.PI/3) + tiltBase);
+                    ctx.fillStyle = isDarkMode ? '#fff' : '#000';
+                    if(isDarkMode) { ctx.shadowBlur = 20; ctx.shadowColor = col; }
+                    ctx.beginPath(); ctx.arc(Math.cos(eAng)*sR, Math.sin(eAng)*sR*0.38, 14, 0, Math.PI*2); ctx.fill();
+                    ctx.restore();
+                }
+            });
+            ctx.fillStyle = isDarkMode ? '#fff' : '#1a3a8a';
+            ctx.font = 'bold 120px sans-serif'; ctx.fillText(el.s, 0, 40);
+            ctx.fillStyle = isDarkMode ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.5)';
+            ctx.font = 'bold 30px monospace'; ctx.fillText(`ATOMIC NUMBER: ${el.a}`, 0, r * 0.55);
+            ctx.restore();
+        }
+
+        // --- ALL PRESERVED SYSTEMS ---
+        function drawSmartBox(x, y) {
+            ctx.save(); const w = 550, h = 120;
+            const labels = ["INDEX: BTC/USD", "INDEX: ETH/USD", "ASSET: GOLD", "ASSET: SILVER"];
+            const values = [smartData.btc, smartData.eth, smartData.gold, smartData.silver];
+            ctx.fillStyle = isDarkMode ? 'rgba(0, 242, 255, 0.05)' : 'rgba(240, 245, 255, 0.95)';
+            ctx.strokeStyle = isDarkMode ? 'rgba(0, 242, 255, 0.4)' : 'rgba(26, 58, 138, 0.4)';
+            ctx.lineWidth = 4; ctx.strokeRect(x-w/2, y-h/2, w, h); ctx.fillRect(x-w/2, y-h/2, w, h);
+            ctx.textAlign = 'center'; ctx.fillStyle = isDarkMode ? 'rgba(0, 242, 255, 0.6)' : 'rgba(26, 58, 138, 0.7)';
+            ctx.font = 'bold 24px monospace'; ctx.fillText(labels[smartMode], x, y - 22);
+            ctx.fillStyle = isDarkMode ? '#fff' : '#1a3a8a'; ctx.font = 'bold 58px monospace';
+            ctx.fillText(values[smartMode], x, y + 25); ctx.restore();
+        }
+
+        function drawSpectrograph(x, y, el, proximity) {
+            ctx.save(); const w = 700, h = 50; const sx = x - w/2;
+            ctx.strokeStyle = isDarkMode ? 'rgba(0, 242, 255, 0.3)' : 'rgba(0, 0, 0, 0.2)';
+            ctx.strokeRect(sx, y, w, h);
+            el.lines.forEach(nm => {
+                const lx = sx + ((nm-380)/(780-380))*w;
+                ctx.strokeStyle = nmToRGB(nm); ctx.lineWidth = 5; ctx.globalAlpha = proximity;
+                ctx.beginPath(); ctx.moveTo(lx, y+2); ctx.lineTo(lx, y+h-2); ctx.stroke();
+            });
+            ctx.restore();
+        }
+
+        function drawBohrModel(x, y, el, proximity) {
+            const col = `rgb(${el.col.join(',')})`;
+            const shellJump = Math.pow(proximity, 7) * 50;
+            ctx.save(); ctx.translate(x, y);
+            ctx.fillStyle = isDarkMode ? (proximity > 0.5 ? '#fff' : col) : (proximity > 0.5 ? '#000' : col);
+            ctx.font = 'bold 75px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(el.s, 0, 0);
+            el.orbits.forEach((count, i) => {
+                const sR = 70 + (i * 30) + shellJump;
+                ctx.strokeStyle = isDarkMode ? `rgba(${el.col.join(',')}, 0.3)` : `rgba(0,0,0,0.1)`;
+                ctx.beginPath(); ctx.arc(0,0,sR,0,Math.PI*2); ctx.stroke();
+                const speed = 0.8 + (i * 0.4);
+                for (let j = 0; j < count; j++) {
+                    const eAng = (globalTime * speed) + (j * (Math.PI * 2 / count));
+                    ctx.fillStyle = isDarkMode ? col : '#000';
+                    ctx.beginPath(); ctx.arc(Math.cos(eAng)*sR, Math.sin(eAng)*sR, 6, 0, Math.PI * 2); ctx.fill();
+                }
+            });
+            ctx.restore();
+        }
+
+        function drawGravGrid(cx, cy, hA, mA, sA, r) {
+            const step = 140;
+            const mass = [
+                {x: cx+Math.cos((hA-90)*Math.PI/180)*r*0.4, y: cy+Math.sin((hA-90)*Math.PI/180)*r*0.4, s: 70}, 
+                {x: cx+Math.cos((mA-90)*Math.PI/180)*r*0.7, y: cy+Math.sin((mA-90)*Math.PI/180)*r*0.7, s: 50}, 
+                {x: cx+Math.cos((sA-90)*Math.PI/180)*r*0.9, y: cy+Math.sin((sA-90)*Math.PI/180)*r*0.9, s: 30}
+            ];
+            ctx.save(); ctx.strokeStyle = isDarkMode ? 'rgba(0, 242, 255, 0.1)' : 'rgba(26, 58, 138, 0.15)';
+            for(let x=0; x<=RES; x+=step) {
+                ctx.beginPath();
+                for(let y=0; y<=RES; y+=45) {
+                    let dx=x, dy=y;
+                    mass.forEach(p => {
+                        const d = Math.hypot(x-p.x, y-p.y);
+                        const f = p.s*2000/(d+500);
+                        dx+=(p.x-x)*f/100; dy+=(p.y-y)*f/100;
+                    });
+                    y===0 ? ctx.moveTo(dx,dy) : ctx.lineTo(dx,dy);
+                }
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        function drawBoundary(cx, cy, r) {
+            ctx.save(); ctx.strokeStyle = isDarkMode ? 'rgba(0, 242, 255, 0.2)' : 'rgba(26, 58, 138, 0.3)';
+            ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(cx, cy, r * 1.08, 0, Math.PI * 2); ctx.stroke();
+            ctx.translate(cx, cy); ctx.rotate(globalTime * 0.05);
+            ctx.strokeStyle = isDarkMode ? 'rgba(0, 242, 255, 0.5)' : 'rgba(26, 58, 138, 0.5)';
+            ctx.setLineDash([30, 120]); ctx.beginPath(); ctx.arc(0, 0, r * 1.12, 0, Math.PI * 2); ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawWaveHand(cx, cy, angle, len, width, amp, freq, color, speed, tRef, useGlow) {
+            const rad = (angle - 90) * Math.PI / 180;
+            ctx.save(); ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+            if(useGlow && isDarkMode) { ctx.shadowBlur = 15; ctx.shadowColor = color; }
+            for (let i = 0; i <= 50; i++) {
+                const t = i/50, d = t*len;
+                const w = Math.sin(i*freq - (tRef*speed*4))*(amp*t);
+                const rx = cx + d*Math.cos(rad) - w*Math.sin(rad), ry = cy + d*Math.sin(rad) + w*Math.cos(rad);
+                i === 0 ? ctx.moveTo(rx, ry) : ctx.lineTo(rx, ry);
+            }
+            ctx.stroke(); ctx.restore();
+        }
+
+        function drawHeisenberg(cx, cy, angle, len, color) {
+            const rad = (angle - 90) * Math.PI / 180;
+            const tx = cx + Math.cos(rad)*len, ty = cy + Math.sin(rad)*len;
+            ctx.save(); ctx.fillStyle = color;
+            for(let i=0; i<20; i++) {
+                ctx.globalAlpha = Math.random() * 0.5;
+                ctx.beginPath(); ctx.arc(tx + (Math.random()-0.5)*60, ty + (Math.random()-0.5)*60, Math.random()*8, 0, Math.PI*2); ctx.fill();
+            }
+            ctx.restore();
+        }
+
+        function drawMoon(cx, cy) {
+            const r = 60; ctx.save(); ctx.translate(cx, cy);
+            ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#f0f0f0'; ctx.shadowBlur = 15; ctx.shadowColor = '#fff';
+            ctx.beginPath(); ctx.arc(0, 0, r, Math.PI/2, 3*Math.PI/2, true);
+            ctx.ellipse(0, 0, r * 0.35, r, 0, 0, Math.PI*2); ctx.fill();
+            ctx.restore();
+        }
+
+        function drawDate(x, y) {
+            const d = new Date();
+            const str = d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase();
+            ctx.save(); ctx.fillStyle = '#1a3a8a'; ctx.font = 'bold 38px monospace'; ctx.textAlign = 'center';
+            ctx.fillText(str, x, y); ctx.restore();
+        }
+
+        function drawCenter(cx, cy) {
+            ctx.fillStyle = isDarkMode ? '#fff' : '#1a3a8a';
+            ctx.beginPath(); ctx.arc(cx, cy, 18, 0, Math.PI * 2); ctx.fill();
+        }
+
+        function getInterpColor(angle) {
+            let adj = (angle + 90) % 360; if(adj<0) adj+=360;
+            const i1 = Math.floor(adj/30)%12, i2 = (i1+1)%12, f = (adj/30)%1;
+            const c1 = elements[i1].col, c2 = elements[i2].col;
+            return `rgb(${Math.round(c1[0]*(1-f)+c2[0]*f)},${Math.round(c1[1]*(1-f)+c2[1]*f)},${Math.round(c1[2]*(1-f)+c2[2]*f)})`;
+        }
+
+        function nmToRGB(nm) {
+            if (nm >= 380 && nm < 440) return '#8b00ff';
+            if (nm >= 440 && nm < 490) return '#0000ff';
+            if (nm >= 490 && nm < 510) return '#00ffff';
+            if (nm >= 510 && nm < 580) return '#00ff00';
+            if (nm >= 580 && nm < 645) return '#ffff00';
+            return '#ff0000';
+        }
+
+        canvas.addEventListener('click', (e) => {
+            if(deepDiveEl) { deepDiveEl = null; return; }
+            const rect = canvas.getBoundingClientRect(), scale = RES / rect.width;
+            const mx = (e.clientX - rect.left) * scale, my = (e.clientY - rect.top) * scale;
+            elements.forEach((el, i) => {
+                const a = (i * 30 - 90) * Math.PI / 180;
+                const ex = RES/2 + Math.cos(a) * RES * 0.336, ey = RES/2 + Math.sin(a) * RES * 0.336;
+                if(Math.hypot(mx-ex, my-ey) < 140) deepDiveEl = el;
+            });
+        });
+
+        requestAnimationFrame(render);
+    </script>
+</body>
+</html>
